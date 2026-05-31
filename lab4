@@ -1,0 +1,131 @@
+
+
+import threading
+import random
+import time
+from queue import Queue
+
+# черги для передачі даних між потоками (аналог pipe)
+pipe_a = Queue()   # потік 1 кладе poly_a сюди
+pipe_b = Queue()   # потік 2 кладе poly_b сюди
+pipe_result = Queue()  # потік 3 кладе результат сюди
+
+# lock щоб виведення в консоль не перемішувалось
+lock = threading.Lock()
+
+# семафори для кожного потоку, початкове значення 0 -
+# потік одразу заблокується на acquire() і чекає поки головний не зробить release()
+sem1 = threading.Semaphore(0)
+sem2 = threading.Semaphore(0)
+sem3 = threading.Semaphore(0)
+
+
+def print_safe(name, msg):
+    # виводимо через lock щоб рядки не змішувались від різних потоків
+    with lock:
+        print(f"[{name}] {msg}")
+
+
+# потік 1 - генерує перший многочлен
+def gen_poly_a(order, sem):
+    # чекаємо дозволу від головного потоку
+    sem.acquire()
+    print_safe("потік 1", f"починаю генерацію poly_a, порядок = {order}")
+    time.sleep(0.3)
+
+    # многочлен порядку n має n+1 коефіцієнтів
+    poly = [random.randint(1, 9) for _ in range(order + 1)]
+    print_safe("потік 1", f"готово, {len(poly)} коефіцієнтів, кидаю в чергу")
+    pipe_a.put(poly)
+    print_safe("потік 1", "завершую роботу")
+
+
+# потік 2 - генерує другий многочлен
+def gen_poly_b(order, sem):
+    sem.acquire()
+    print_safe("потік 2", f"починаю генерацію poly_b, порядок = {order}")
+    time.sleep(0.3)
+
+    poly = [random.randint(1, 9) for _ in range(order + 1)]
+    print_safe("потік 2", f"готово, {len(poly)} коефіцієнтів, кидаю в чергу")
+    pipe_b.put(poly)
+    print_safe("потік 2", "завершую роботу")
+
+
+# потік 3 - рахує добуток poly_a * poly_b
+def compute_product(sem):
+    sem.acquire()
+    print_safe("потік 3", "починаю обчислення добутку")
+
+    # беремо дані з черг (вони вже там бо потоки 1 і 2 вже завершились до цього)
+    poly_a = pipe_a.get()
+    poly_b = pipe_b.get()
+
+    n = len(poly_a)
+    m = len(poly_b)
+    result_len = n + m - 1
+
+    print_safe("потік 3", f"отримав дані, рахую {result_len} коефіцієнтів...")
+
+    # алгоритм згортки: C_k = сума A_i * B_{k-i}
+    poly_c = [0] * result_len
+    for i in range(n):
+        for j in range(m):
+            poly_c[i + j] += poly_a[i] * poly_b[j]
+
+    print_safe("потік 3", f"обчислення готові, передаю результат")
+    pipe_result.put(poly_c)
+    print_safe("потік 3", "завершую роботу")
+
+
+def main():
+    ORDER = 500  # порядок кожного з многочленів
+
+    print("=== ЛР №4, варіант 2: Делегування + Фініш-Старт ===")
+    print(f"порядок poly_a = {ORDER}, порядок poly_b = {ORDER}")
+    print(f"результуючий многочлен матиме порядок {ORDER * 2}\n")
+
+    # головний потік створює всі три потоки і делегує їм завдання
+    # потоки одразу стартують але блокуються всередині на sem.acquire()
+    t1 = threading.Thread(target=gen_poly_a, args=(ORDER, sem1))
+    t2 = threading.Thread(target=gen_poly_b, args=(ORDER, sem2))
+    t3 = threading.Thread(target=compute_product, args=(sem3,))
+
+    t1.start()
+    t2.start()
+    t3.start()
+    print("[головний] три потоки створено, всі чекають на семафорах\n")
+
+    # --- Фініш-Старт крок 1 ---
+    # даємо дозвіл потоку 1 і чекаємо поки він повністю закінчиться
+    print("[головний] Фініш-Старт: запускаю потік 1, чекаю завершення...")
+    sem1.release()
+    t1.join()  # join = чекаємо ФІНІШУ потоку 1
+    print("[головний] потік 1 завершився\n")
+
+    # --- Фініш-Старт крок 2 ---
+    # потік 1 фінішував -> тепер стартує потік 2
+    print("[головний] Фініш-Старт: запускаю потік 2, чекаю завершення...")
+    sem2.release()
+    t2.join()  # чекаємо ФІНІШУ потоку 2
+    print("[головний] потік 2 завершився\n")
+
+    # --- Фініш-Старт крок 3 ---
+    # потік 2 фінішував -> тепер стартує потік 3
+    print("[головний] Фініш-Старт: запускаю потік 3, чекаю завершення...")
+    sem3.release()
+    t3.join()  # чекаємо ФІНІШУ потоку 3
+    print("[головний] потік 3 завершився\n")
+
+    # читаємо результат з черги і виводимо
+    poly_c = pipe_result.get()
+
+    print("=== результат ===")
+    print(f"кількість коефіцієнтів: {len(poly_c)}")
+    print(f"перші 5:   {poly_c[:5]}")
+    print(f"останні 5: {poly_c[-5:]}")
+    print("програма завершена")
+
+
+if __name__ == "__main__":
+    main()
